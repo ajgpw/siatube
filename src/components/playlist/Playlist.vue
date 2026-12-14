@@ -10,6 +10,7 @@
       </h2>
       <p class="playlist-meta" style="color: var(--text-primary);">
         動画本数: {{ playlist.totalItems }}
+        <span v-if="feedLimit">（各チャンネルの最新{{ feedLimit }}本まで）</span>
         <span
           class="views"
           v-if="displayType !== 'watch' && playlist.views"
@@ -19,13 +20,18 @@
       </p>
     </template>
 
+    <p v-if="loading" role="status">残りの登録チャンネルを読み込み中…</p>
+    <p v-if="playlist.failed" role="alert">
+      {{ playlist.failed }}件のチャンネルを取得できませんでした。
+      <button type="button" @click="loadPlaylist()">再試行</button>
+    </p>
     <div
       ref="scrollContainer"
       class="playlist-items-scroll"
       :class="`scroll-${displayType}`"
     >
       <div
-        v-for="(item, idx) in playlist.items"
+        v-for="(item, idx) in visibleItems"
         :key="item.videoId || idx"
         class="playlist-item"
         :class="{ active: item.videoId === playVideoId }"
@@ -33,14 +39,14 @@
       >
         <router-link
           :to="displayType !== 'channel'
-            ? `/watch?v=${item.videoId}&list=${playbackPlaylistId}`
+            ? `/watch?v=${item.videoId}&list=${playbackPlaylistId}${feedLimit ? '&feed=subscriptions' : ''}`
             : `/watch?v=${item.videoId}`"
           class="video-link"
         >
           <!-- watch レイアウト -->
           <div v-if="displayType === 'watch'" class="watch-layout">
             <div class="thumbnail-wrapper small-thumb">
-              <img
+              <img loading="lazy"
                 :src="item.thumbnail || getPrimaryThumbnail(item.videoId)"
                 class="thumbnail"
                 @error="onImageError($event, item.videoId)"
@@ -72,7 +78,7 @@
           <!-- 通常レイアウト -->
           <div v-else>
             <div class="thumbnail-wrapper">
-              <img
+              <img loading="lazy"
                 :src="item.thumbnail || getPrimaryThumbnail(item.videoId)"
                 class="thumbnail"
                 @error="onImageError($event, item.videoId)"
@@ -100,7 +106,11 @@
           </div>
         </router-link>
       </div>
-      <div v-if="nextToken" class="playlist-more">
+      <div v-if="visibleItems.length < playlist.items.length" class="playlist-more">
+        <button type="button" class="load-more-btn" @click="visibleCount += 100">動画をさらに表示</button>
+      </div>
+      <div v-else-if="nextToken" class="playlist-more">
+        <p v-if="moreError" role="alert">{{ moreError }}</p>
         <button type="button" class="load-more-btn" :disabled="loadingMore" @click="loadMore">
           {{ loadingMore ? "さらに読み込み中…" : "動画をさらに表示" }}
         </button>
@@ -114,7 +124,8 @@
 </template>
 
 <script setup>
-import { ref, nextTick, computed, watch } from "vue";
+import { subscriptionFeed, perChannelLimit } from "@/services/api/subscriptionFeed.js";
+import { ref, nextTick, computed, watch, onUnmounted } from "vue";
 import { useRoute } from "vue-router";
 import { playlist as fetchPlaylist } from "@/services/api/siatubeApi.js";
 import { getPlaylistById } from "@/services/storage/playlistManager.js";
@@ -124,6 +135,7 @@ import { resolveThumbnailSource } from "@/services/network/thumbnailSource.js";
 
 const props = defineProps({
   playlistId: String,
+  subscriptionList: Boolean,
   playVideoId: String,
   displayType: {
     type: String,
@@ -141,8 +153,24 @@ const error = ref("");
 const scrollContainer = ref(null);
 const nextToken = ref(null);
 let requestSequence = 0;
+let controller;
+onUnmounted(() => {
+  ++requestSequence;
+  controller?.abort();
+});
+const visibleCount = ref(100);
+const visibleItems = computed(() => {
+  const items = playlist.value?.items || [];
+  return displayType.value === "default" && playlistId.value.includes("====")
+    ? items.slice(0, visibleCount.value) : items;
+});
+const moreError = ref("");
 
 const playlistId = computed(() => props.playlistId || route.query.list || "");
+const feedLimit = computed(() => {
+  if (!props.subscriptionList && !(props.displayType === "watch" && route.query.feed === "subscriptions")) return undefined;
+  return perChannelLimit(new Set(playlistId.value.split("====")).size);
+});
 const playVideoId = computed(() => props.playVideoId || route.query.play || route.query.v || "");
 const displayType = computed(() => props.displayType || route.query.type || "default");
 const playbackPlaylistId = computed(
@@ -219,24 +247,37 @@ async function loadPlaylist({ append = false } = {}) {
   const sequence = append ? requestSequence : ++requestSequence;
   if (append) loadingMore.value = true;
   else {
+    controller?.abort();
+    controller = new AbortController();
+    visibleCount.value = 100;
     loadingMore.value = false;
     loading.value = true;
     playlist.value = null;
     nextToken.value = null;
   }
   error.value = "";
+  moreError.value = "";
 
   try {
     let data;
     if (playlistId.value && playlistId.value.startsWith("local-")) {
       data = await localPlaylistData(playlistId.value);
     } else {
-      data = await fetchPlaylist(playlistId.value, {
+      const id = playlistId.value;
+      const signal = controller.signal;
+      const fetchBatch = (batch, perChannel) => fetchPlaylist(batch, {
+        perChannel,
+        signal,
         token: append ? nextToken.value : undefined,
         v: route.query.v || undefined,
         retries: 1,
         timeout: 30000,
       });
+      data = feedLimit.value || id.includes("====")
+        ? await subscriptionFeed(id, fetchBatch, signal, (partial) => {
+            if (sequence === requestSequence) playlist.value = normalizePlaylist(partial, id);
+          }, feedLimit.value)
+        : await fetchBatch(id);
     }
     if (sequence !== requestSequence) return;
 
@@ -257,7 +298,9 @@ async function loadPlaylist({ append = false } = {}) {
   } catch (err) {
     if (sequence !== requestSequence) return;
     console.error("プレイリスト取得失敗:", err);
-    if (!append) {
+    if (append) {
+      moreError.value = "続きの取得に失敗しました。もう一度お試しください。";
+    } else {
       error.value = err?.connectionFailure
         ? err.message
         : "プレイリストの取得に失敗しました。";
@@ -275,7 +318,7 @@ function loadMore() {
   loadPlaylist({ append: true });
 }
 
-watch(playlistId, () => loadPlaylist(), { immediate: true });
+watch([playlistId, feedLimit], () => loadPlaylist(), { immediate: true });
 
 watch(playVideoId, (newVideoId, oldVideoId) => {
   if (newVideoId && newVideoId !== oldVideoId) {

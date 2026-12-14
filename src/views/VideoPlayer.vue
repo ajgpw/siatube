@@ -865,6 +865,7 @@ export default {
                   query: {
                     v: this.nextPlaylistVideoId,
                     list: activePlaylistId,
+                    ...(this.$route.query.feed === "subscriptions" ? { feed: "subscriptions" } : {}),
                     autoplay: "1",
                   },
                 });
@@ -925,6 +926,7 @@ export default {
         const query = { v: targetId };
         if (activePlaylistId) {
           query.list = activePlaylistId;
+          if (this.$route.query.feed === "subscriptions") query.feed = "subscriptions";
         }
         this.$router.push({ path: "/watch", query });
       } catch (e) {

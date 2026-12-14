@@ -636,6 +636,7 @@ export function playlist(id, options = {}) {
   return getThumbnailJson(`/api/playlist/${pathSegment(id, "id")}`, {
     ...requestOptions(options),
     query: {
+      perChannel: options.perChannel,
       token: options.token,
       v: options.v,
       raw: booleanQuery(options.raw),

@@ -29,7 +29,7 @@
 
     <div class="subs-content">
       <ChannelView v-if="selectedChannelId" :channel-id="selectedChannelId" />
-      <Playlist v-else-if="selectedPlaylistId" :playlist-id="selectedPlaylistId" />
+      <Playlist v-else-if="selectedPlaylistId" subscription-list :playlist-id="selectedPlaylistId" />
       <div v-else class="empty">登録がありません。動画の視聴ページで「登録」ボタンを押すとここに表示されます。</div>
     </div>
   </div>
