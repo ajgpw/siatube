@@ -628,7 +628,7 @@ export function commentReplies(videoId, continuation, options = {}) {
 export function channel(id, options = {}) {
   return getThumbnailJson(`/api/channel/${pathSegment(id, "id")}`, {
     ...requestOptions(options),
-    query: { raw: booleanQuery(options.raw) },
+    query: { raw: booleanQuery(options.raw), sort: options.sort, token: options.token },
   });
 }
 

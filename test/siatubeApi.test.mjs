@@ -41,6 +41,10 @@ test("resource helpers generate the documented paths and query parameters", asyn
   await playlist("UUone====PLtwo", { token: "playlist", v: "dQw4w9WgXcQ" });
   await channel("UCtest", { raw: true });
 
+  await channel("UCtest", { sort: "oldest", token: "a+%3D" });
+  assert.equal(urls[6].searchParams.get("sort"), "oldest");
+  assert.equal(urls[6].searchParams.get("token"), "a+%3D");
+  assert.equal(urls[5].searchParams.has("sort"), false);
   assert.equal(urls[0].pathname, "/api/search");
   assert.equal(urls[0].searchParams.get("q"), "猫");
   assert.equal(urls[1].pathname, "/api/suggest/");

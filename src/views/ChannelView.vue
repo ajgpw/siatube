@@ -234,31 +234,34 @@
             <div>
               <span class="section-kicker">VIDEOS</span>
               <h2>動画</h2>
-              <p>ホームで取得できた詳細情報と、アップロード一覧をまとめて表示します。</p>
             </div>
+            <router-link v-if="channel.uploadsPlaylistId" class="section-link"
+              :to="`/playlist?list=${encodeURIComponent(channel.uploadsPlaylistId)}`">
+              すべてのアップロード →
+            </router-link>
           </div>
-
-          <section v-if="regularVideoItems.length" class="content-grid video-grid">
-            <ChannelContentCard
-              v-for="(item, index) in regularVideoItems"
-              :key="itemKey(item, index)"
-              :item="item"
-              layout="grid"
-            />
+          <div class="video-sort" role="group" aria-label="動画の並び順">
+            <button v-for="option in videoSortOptions" :key="option.id" type="button"
+              :aria-pressed="videoSort === option.id" @click="videoSort = option.id">
+              {{ option.label }}
+            </button>
+          </div>
+          <section v-if="videos.length" class="content-grid video-grid">
+            <ChannelContentCard v-for="item in videos" :key="item.videoId" :item="item" layout="grid" />
           </section>
-
-          <section v-if="channel.uploadsPlaylistId" class="all-uploads">
-            <div class="subsection-heading">
-              <h3>すべてのアップロード</h3>
-              <router-link :to="`/playlist?list=${encodeURIComponent(channel.uploadsPlaylistId)}`">
-                再生リストで開く →
-              </router-link>
-            </div>
+          <div class="video-page-status" role="status">
+            <p v-if="videosLoading">動画を読み込んでいます…</p>
+            <template v-else-if="videosFailed">
+              <p>選択した順序で動画を読み込めませんでした。</p>
+              <button type="button" class="secondary-button" @click="loadVideos">もう一度試す</button>
+            </template>
+            <button v-else-if="nextVideoToken" type="button" class="secondary-button"
+              @click="loadVideos">もっと見る</button>
+            <p v-else-if="!videos.length">動画が見つかりませんでした。</p>
+          </div>
+          <section v-if="!videos.length && !videosLoading && channel.uploadsPlaylistId" class="all-uploads">
+            <h3>すべてのアップロード</h3>
             <VideoList :playlist-id="channel.uploadsPlaylistId" displayType="channel" />
-          </section>
-
-          <section v-if="!regularVideoItems.length && !channel.uploadsPlaylistId" class="empty-state">
-            <h2>動画が見つかりませんでした</h2>
           </section>
         </template>
 
@@ -431,7 +434,7 @@ import { useRoute } from "vue-router";
 import ChannelContentCard from "@/components/channel/ChannelContentCard.vue";
 import VideoList from "@/components/playlist/Playlist.vue";
 import { channel as fetchChannel } from "@/services/api/siatubeApi.js";
-import { normalizeChannel } from "@/services/api/siatubeAdapters.js";
+import { normalizeChannel, normalizeChannelItems } from "@/services/api/siatubeAdapters.js";
 import { resolveThumbnailSource } from "@/services/network/thumbnailSource.js";
 import subscriptionManager from "@/services/storage/subscriptionManager.js";
 
@@ -441,6 +444,49 @@ const effectiveId = computed(() => props.channelId || route.params.id || "");
 
 const channel = ref(null);
 const tab = ref("home");
+const videoSortOptions = [
+  { id: "latest", label: "新しい順" },
+  { id: "popular", label: "人気順" },
+  { id: "oldest", label: "古い順" },
+];
+const videoSort = ref("latest");
+const videos = ref([]);
+const nextVideoToken = ref(null);
+const videosLoading = ref(false);
+const videosFailed = ref(false);
+let videoRequest;
+
+async function loadVideos() {
+  if (videosLoading.value) return;
+  const request = new AbortController();
+  videoRequest = request;
+  videosLoading.value = true;
+  videosFailed.value = false;
+  try {
+    const page = await fetchChannel(effectiveId.value, {
+      sort: videoSort.value, token: nextVideoToken.value, signal: request.signal, timeout: 30_000,
+    });
+    if (request.signal.aborted) return;
+    if (!Array.isArray(page?.items)) throw new Error("Missing video list");
+    const items = normalizeChannelItems(page.items).filter(item => item.videoId);
+    videos.value = uniqueItems([...videos.value, ...items]);
+    nextVideoToken.value = page.nextToken || null;
+  } catch {
+    if (!request.signal.aborted) videosFailed.value = true;
+  } finally {
+    if (!request.signal.aborted) videosLoading.value = false;
+  }
+}
+
+watch([tab, videoSort], ([activeTab], _, onCleanup) => {
+  if (activeTab !== "videos") return;
+  videos.value = [];
+  nextVideoToken.value = null;
+  videosLoading.value = false;
+  loadVideos();
+  onCleanup(() => videoRequest?.abort());
+});
+
 const loadingChannel = ref(false);
 const errorMessage = ref("");
 const subscribed = ref(false);
@@ -528,7 +574,7 @@ const playlistShelves = computed(() => {
 const tabs = computed(() => {
   const result = [{ id: "home", label: "ホーム", count: null }];
   if (regularVideoItems.value.length || channel.value?.uploadsPlaylistId) {
-    result.push({ id: "videos", label: "動画", count: regularVideoItems.value.length || null });
+    result.push({ id: "videos", label: "動画", count: null });
   }
   if (shortItems.value.length) result.push({ id: "shorts", label: "ショート", count: shortItems.value.length });
   if (liveItems.value.length) result.push({ id: "live", label: "ライブ", count: liveItems.value.length });
@@ -799,6 +845,7 @@ onMounted(() => {
 watch(effectiveId, (newId, oldId) => {
   if (newId === oldId) return;
   tab.value = "home";
+  videoSort.value = "latest";
   fetchChannelInfo(newId);
   updateSubscribed();
   window.scrollTo({ top: 0, behavior: "auto" });

@@ -185,7 +185,7 @@ function validChannelItem(item) {
   );
 }
 
-function normalizeChannelItems(items) {
+export function normalizeChannelItems(items) {
   return asArray(items)
     .map(normalizeChannelItem)
     .filter(validChannelItem);
